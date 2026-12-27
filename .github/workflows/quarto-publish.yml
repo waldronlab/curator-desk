@@ -6,11 +6,11 @@ on:
   schedule:
     - cron: "0 4 * * *"
   # Also triggered by bioanalyzer-backend's notify-curator-desk workflow when
-  # its data/curator_predictions.csv changes, with the commit to read it from.
+  # its data/candidate_papers.csv changes, with the commit to read it from.
   workflow_dispatch:
     inputs:
       predictions_ref:
-        description: bioanalyzer-backend branch or commit SHA to read predictions from
+        description: bioanalyzer-backend branch or commit SHA to read the candidate papers from
         required: false
         default: main
 
@@ -47,15 +47,20 @@ jobs:
       - name: Run R unit tests
         run: Rscript tests/testthat.R
 
+      - name: Run JavaScript tests
+        run: node --test tests/js/*.test.js
+
       - name: Set up Quarto
         uses: quarto-dev/quarto-actions/setup@v2
         with:
           version: release
 
-      # BioAnalyzer's published predictions. A commit SHA (sent by the notify
+      # BioAnalyzer's published candidate papers. A commit SHA (sent by the notify
       # workflow) gives a URL raw.githubusercontent.com hasn't cached yet, so a
-      # rebuild right after a push can't pick up the previous file.
-      - name: Point the site at BioAnalyzer predictions
+      # rebuild right after a push can't pick up the previous file. If the file
+      # isn't there, the page falls back to data/sample.csv, labelled as sample
+      # data.
+      - name: Point the site at BioAnalyzer candidate papers
         env:
           PREDICTIONS_REF: ${{ github.event.inputs.predictions_ref || 'main' }}
         run: |
@@ -63,7 +68,7 @@ jobs:
             echo "::error::Invalid predictions_ref: $PREDICTIONS_REF"
             exit 1
           fi
-          echo "CURATOR_DATA_URL=https://raw.githubusercontent.com/waldronlab/bioanalyzer-backend/${PREDICTIONS_REF}/data/curator_predictions.csv" >> "$GITHUB_ENV"
+          echo "CURATOR_DATA_URL=https://raw.githubusercontent.com/waldronlab/bioanalyzer-backend/${PREDICTIONS_REF}/data/candidate_papers.csv" >> "$GITHUB_ENV"
 
       - name: Render Quarto site
         env:

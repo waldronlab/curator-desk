@@ -38,6 +38,9 @@ jobs:
       - name: Run R unit tests
         run: Rscript tests/testthat.R
 
+      - name: Run JavaScript tests
+        run: node --test tests/js/*.test.js
+
       - name: Set up Quarto
         uses: quarto-dev/quarto-actions/setup@v2
         with:
