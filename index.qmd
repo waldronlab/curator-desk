@@ -5,39 +5,28 @@ format:
     toc: false
 ---
 
-```{r echo = FALSE}
+```{r}
 #| label: setup
 #| include: false
 
-# ---- Load dependencies ----
 source("R/config.R")
 source("R/data.R")
-source("R/feedback.R")
-
-# ---- Load dataset (CURATOR_DATA_URL / CURATOR_DATA_PATH / sample) ----
 
 loaded <- load_curator_data()
 df <- loaded$df
-
-# ---- Validate expected value columns ----
-
-missing_values <- setdiff(VALUE_COLUMNS, names(df))
-
-if (length(missing_values) > 0) {
-  warning(
-    sprintf(
-      "Missing expected value columns: %s. The table and filtering may be partial.",
-      paste(missing_values, collapse = ", ")
-    )
-  )
-}
+esc <- function(x) htmltools::htmlEscape(x, attribute = TRUE)
 
 # ---- Hero stats ----
 
-n_papers   <- nrow(df)
-n_mapped   <- count_fully_mapped(df, ONTOLOGY_ID_COLUMNS)
-n_bugsigdb <- if ("In bsgdb" %in% names(df)) sum(df[["In bsgdb"]], na.rm = TRUE) else 0L
-n_new      <- n_papers - n_bugsigdb
+n_papers <- nrow(df)
+n_likely <- sum(df[["Likely signature"]] == "yes")
+in_bugsigdb <- df[["In BugSigDB"]]
+# Blank = the BugSigDB list wasn't available, so no count can be given.
+bugsigdb_known <- any(nzchar(in_bugsigdb))
+n_bugsigdb <- if (bugsigdb_known) sum(in_bugsigdb == "yes") else "Unknown"
+n_new <- if (bugsigdb_known) {
+  sum(df[["Likely signature"]] == "yes" & in_bugsigdb == "no")
+} else "Unknown"
 
 repo_base <- sub("/issues/new$", "", CONFIG$feedback_issue_url)
 ```
@@ -48,30 +37,50 @@ repo_base <- sub("/issues/new$", "", CONFIG$feedback_issue_url)
 #| results: asis
 
 github_btn <- if (nzchar(repo_base)) {
-  sprintf('<a class="cd-btn cd-btn-ghost" href="%s" target="_blank" rel="noopener">View source on GitHub</a>', repo_base)
+  sprintf('<a class="cd-btn cd-btn-ghost" href="%s" target="_blank" rel="noopener">View source on GitHub</a>', esc(repo_base))
 } else {
   ""
 }
 
-cat(sprintf('
+if (loaded$is_sample) {
+  reason <- if (is.null(loaded$fallback_from)) {
+    "No candidate list was configured for this build."
+  } else {
+    sprintf("The live candidate list could not be loaded from <code>%s</code>.", esc(loaded$fallback_from))
+  }
+  cat_html(sprintf('
+<div class="cd-toolbar cd-toolbar-warn cd-sample-banner" role="note">
+<strong>Sample data, not live results.</strong> The table and the counts below come from a small example file. %s
+</div>
+', reason))
+}
+
+stat <- function(value, label) {
+  sprintf('<div class="cd-stat"><span class="cd-stat-value">%s</span><span class="cd-stat-label">%s</span></div>', value, label)
+}
+
+cat_html(sprintf('
 <div class="cd-hero">
 <div class="cd-hero-text">
 <p class="cd-hero-kicker">BioAnalyzer &times; BugSigDB</p>
 <h1 class="cd-hero-title">Curator Desk</h1>
-<p class="cd-hero-sub">Review BioAnalyzer&rsquo;s extracted fields for candidate microbiome studies, confirm ontology mappings, record curator ground truth per PMID, and send validated rows straight into the BugSigDB curation pipeline.</p>
+<p class="cd-hero-sub">Find PubMed papers that are likely to be curatable into BugSigDB. BioAnalyzer screens abstracts and tags each paper with its host, body region and condition, so you can search and filter for the ones worth reading.</p>
 <div class="cd-hero-actions">
 <a class="cd-btn cd-btn-primary" href="#candidate-papers">Browse candidate papers</a>
 %s
 </div>
 </div>
 <div class="cd-hero-stats">
-<div class="cd-stat"><span class="cd-stat-value">%d</span><span class="cd-stat-label">Candidate papers</span></div>
-<div class="cd-stat"><span class="cd-stat-value">%d</span><span class="cd-stat-label">Fully ontology-mapped</span></div>
-<div class="cd-stat"><span class="cd-stat-value">%d</span><span class="cd-stat-label">Already in BugSigDB</span></div>
-<div class="cd-stat"><span class="cd-stat-value">%d</span><span class="cd-stat-label">Awaiting curation</span></div>
+%s
 </div>
 </div>
-', github_btn, n_papers, n_mapped, n_bugsigdb, n_new))
+', github_btn, paste(
+  stat(n_papers, if (loaded$is_sample) "Sample papers" else "Papers screened"),
+  stat(n_likely, "Likely signature"),
+  stat(n_new, "Likely, not in BugSigDB"),
+  stat(n_bugsigdb, "Already in BugSigDB"),
+  sep = "\n"
+)))
 ```
 
 ::: {.cd-row}
@@ -82,16 +91,16 @@ cat(sprintf('
 
 ::: {.cd-steps}
 <div class="cd-step">
-  <div class="cd-step-icon">1</div>
-  <div><h4>Find papers quickly</h4><p>Search, sort, and filter the table below by any field, year, or BugSigDB status.</p></div>
+  <div class="cd-step-icon" aria-hidden="true">1</div>
+  <div><h4>Search and filter</h4><p>Type a topic, or narrow the table by host, body region, condition category, year or BugSigDB status.</p></div>
 </div>
 <div class="cd-step">
-  <div class="cd-step-icon">2</div>
-  <div><h4>Record ground truth</h4><p>Open a PMID in the curator feedback form and enter the curator TRUE label, plus an optional &ldquo;was the prediction correct?&rdquo; flag, for each field.</p></div>
+  <div class="cd-step-icon" aria-hidden="true">2</div>
+  <div><h4>Read the paper</h4><p>Papers most likely to report a microbial signature come first. Follow the PMID to PubMed to check one.</p></div>
 </div>
 <div class="cd-step">
-  <div class="cd-step-icon">3</div>
-  <div><h4>Share feedback</h4><p>Submit straight to a GitHub issue with the feedback CSV pre-filled &mdash; no install, no login beyond GitHub.</p></div>
+  <div class="cd-step-icon" aria-hidden="true">3</div>
+  <div><h4>Say if it is worth curating</h4><p>Optional: send a verdict and a comment on the paper. Curation itself happens in BugSigDB, not here.</p></div>
 </div>
 :::
 
@@ -100,21 +109,14 @@ cat(sprintf('
 ::: {.cd-col-side}
 
 ::: {.callout-note collapse="false"}
-## Data Source & Setup
+## Reading the table
 
-The table is built from data stored in the **`data/`** folder. To analyze your own papers:
+* **Likely signature** is a broad flag, set to miss as few papers as possible. Expect some false alarms.
+* **Confidence** (0 to 1) is how sure BioAnalyzer is about that flag.
+* **In BugSigDB** shows *Unknown* when the BugSigDB list could not be checked.
+* **Tags** are BioAnalyzer's own words from the abstract. They help you search and are not curated values.
 
-1.  Place your CSV (or Parquet) file in `data/` (e.g., `data/sample.csv`).
-2.  Run `quarto render`.
-
-The system reads `data/sample.csv` by default. To use a different source, set the `CURATOR_DATA_PATH` environment variable to your specific path (e.g., `data/analyzed_papers.csv`) or use `CURATOR_DATA_URL` for remote files.
-
-**Expected columns**
-
-* **Required:** `PMID`
-* **Recommended:** `Title`, `Journal`, `Year`
-* **Value fields:** `Host Species`, `Body Site`, `Condition`, `Sample Size`, `Sequencing Type`
-* **Ontology IDs (optional):** `Host Species Ontology ID`, `Body Site Ontology ID`, `Condition Ontology ID`
+All papers are shown at first, including reviews and papers already in BugSigDB.
 :::
 
 :::
@@ -124,366 +126,207 @@ The system reads `data/sample.csv` by default. To use a different source, set th
 ::: {#candidate-papers .cd-card}
 
 ::: {.cd-card-header}
-## Candidate Curatable Articles
-<span class="cd-badge">`r n_papers` rows</span>
+## Candidate papers
+<span class="cd-badge">`r n_papers` `r if (loaded$is_sample) "sample papers" else "papers"`</span>
 :::
+
+```{r}
+#| label: page-data
+#| echo: false
+#| results: asis
+
+# Raw rows for the filters (same order as the table) and the form's title lookup.
+export_cols <- c("PMID", "Title", "Year", names(FILTER_COLUMNS))
+if (n_papers > 0) {
+  cat_html(sprintf(
+    '<script type="application/json" id="curator-table-data">%s</script>\n',
+    json_for_script(df[, export_cols, drop = FALSE], dataframe = "rows", na = "null")
+  ))
+}
+cat_html(sprintf(
+  '<script type="application/json" id="curator-config">%s</script>\n',
+  json_for_script(list(
+    curator_id_default = CONFIG$curator_id_default,
+    bioanalyzer_version_default = CONFIG$bioanalyzer_version_default,
+    feedback_issue_url = CONFIG$feedback_issue_url,
+    blank_filter_value = BLANK_FILTER_VALUE
+  ), auto_unbox = TRUE)
+))
+```
+
+<script src="js/candidate-table.js"></script>
+
+```{r}
+#| label: table-filters
+#| echo: false
+#| results: asis
+
+if (n_papers == 0) {
+  cat_html(
+    "<div class='cd-card-body'>No data loaded. Set <code>CURATOR_DATA_URL</code> or <code>CURATOR_DATA_PATH</code>, ",
+    "or add <code>data/sample.csv</code> and rebuild.</div>"
+  )
+} else {
+  selects <- vapply(names(FILTER_COLUMNS), function(col) {
+    id <- paste0("filter-", gsub("[^a-z]+", "-", tolower(col)))
+    opts <- filter_options(df, col)
+    sprintf(
+      '<div class="cd-filter"><label for="%s">%s</label><select id="%s" class="form-select" data-filter-column="%s"><option value="">Any</option>%s</select></div>',
+      id, esc(FILTER_COLUMNS[[col]]), id, esc(col),
+      paste(sprintf('<option value="%s">%s (%d)</option>', esc(opts$value), esc(opts$label), opts$n), collapse = "")
+    )
+  }, character(1))
+  years <- range(c(df$Year, NA), na.rm = TRUE)
+  year_input <- function(id, label, hint) {
+    sprintf(
+      '<div class="cd-filter"><label for="%s">%s</label><input type="number" id="%s" class="form-control" inputmode="numeric" placeholder="%s"></div>',
+      id, label, id, if (is.finite(hint)) hint else ""
+    )
+  }
+  cat_html(
+    '<form id="paper-filters" class="cd-filters" aria-label="Filter papers" autocomplete="off">\n',
+    paste(selects, collapse = "\n"), "\n",
+    year_input("filter-year-from", "Year from", years[1]), "\n",
+    year_input("filter-year-to", "Year to", years[2]), "\n",
+    '<div class="cd-filter-actions"><span id="filter-count"></span>',
+    '<button type="reset" class="btn btn-outline-secondary">Clear search and filters</button></div>\n',
+    "</form>"
+  )
+}
+```
+
+::: {.cd-table-wrap}
 
 ```{r}
 #| label: table-display
 #| echo: false
 #| warning: false
 #| message: false
-#| results: asis
 
-library(dplyr)
-
-cat('<div class="cd-table-wrap">')
-
-if (!is.null(loaded$fallback_from)) {
-  cat(
-    "<div class='cd-card-body'><strong>Showing sample data.</strong> ",
-    "The configured dataset could not be loaded: <code>",
-    htmltools::htmlEscape(loaded$fallback_from), "</code></div>"
-  )
-}
-
-if (nrow(df) == 0) {
-
-  cat(
-    "<div class='cd-card-body'>No data loaded. Set <code>CURATOR_DATA_URL</code> or <code>CURATOR_DATA_PATH</code>, ",
-    "or add <code>data/sample.csv</code> and rebuild.</div>"
-  )
-
-} else {
-
-  # ---- Select display columns ----
-  # Ontology Candidates columns are deliberately excluded here - they're
-  # picker-only metadata exported into the table-json blob below, not meant
-  # to be read as a visible column.
-
-  DISPLAY_COLUMNS <- c(
-    "PubMed Link",
-    "Title",
-    "Journal",
-    "Year",
-    "Host Species",
-    "Host Species Ontology ID",
-    "Body Site",
-    "Body Site Ontology ID",
-    "Condition",
-    "Condition Ontology ID",
-    "Sample Size",
-    "Sequencing Type",
-    "Differential Abundance",
-    "In bsgdb"
-  )
-  display_columns <- intersect(DISPLAY_COLUMNS, names(df))
-  df_display <- df[, display_columns, drop = FALSE]
-
-  # ---- Inform about missing value columns ----
-
-  if (length(missing_values) > 0) {
-    cat(sprintf(
-      "<div class='cd-toolbar cd-toolbar-warn'>&#9888;&nbsp; Missing value columns: %s. The table may be partial.</div>",
-      paste(missing_values, collapse = ", ")
-    ))
-  }
-
-  cat('<div class="cd-toolbar"><strong>Tip:</strong>&nbsp; Use the search box and column filters to narrow your focus. An empty <strong>Ontology ID</strong> cell means that field needs a curator-confirmed mapping - see the feedback form below.</div>')
-
-  # ---- Differential-abundance filter toggle ----
-  # Per spec: curator-desk should default to showing only papers that report
-  # differential abundance, with a "show all" escape hatch. Default to
-  # unchecked when no row would match (e.g. the field is absent from this
-  # dataset) so the table isn't silently emptied.
-  diffab_index <- which(names(df_display) == "Differential Abundance")
-  if (length(diffab_index) == 1) {
-    n_diffab <- sum(df_display$`Differential Abundance`, na.rm = TRUE)
-    checked_attr <- if (n_diffab > 0) "checked" else ""
-    cat(sprintf('
-<div class="cd-toolbar cd-filter-toolbar">
-<label class="cd-filter-toggle">
-<input type="checkbox" id="filter-diffab" %s>
-Show only papers reporting differential abundance (%d of %d)
-</label>
-</div>
-', checked_attr, n_diffab, nrow(df_display)))
-  }
-
-  # ---- Configure DataTable options ----
-
- dt_options <- list(
-  pageLength = 50,
-  lengthMenu = c(50, 100, 300, 500, 1000),
-  scrollX = TRUE,
-  stateSave = TRUE,
-  fixedHeader = TRUE
+# Column in the file -> heading. "Rank" is hidden and holds the default order.
+TABLE_COLUMNS <- c(
+  "PMID" = "PMID",
+  "Title" = "Title",
+  "Year" = "Year",
+  "Likely signature" = "Likely signature",
+  "Signature confidence" = "Confidence",
+  "In BugSigDB" = "In BugSigDB",
+  "Host species" = "Host species",
+  "Body regions" = "Body regions",
+  "Condition categories" = "Condition categories",
+  "Condition tags" = "Condition tags",
+  "Condition tags (taxa differ)" = "Conditions where taxa differ",
+  "Body site tags" = "Body site tags",
+  "Host species tags" = "Host tags",
+  "Sample sources" = "Sample sources",
+  "Journal" = "Journal",
+  "Is review" = "Review",
+  "Rank" = "Rank"
 )
 
-  year_index <- which(names(df_display) == "Year")
-  if (length(year_index) == 1) {
-    dt_options$order <- list(list(year_index - 1, "desc"))
-  }
+if (n_papers > 0) {
+  options(DT.warn.size = FALSE)
+  table_df <- cbind(df, Rank = seq_len(n_papers))[, names(TABLE_COLUMNS), drop = FALSE]
+  at <- function(cols) as.list(match(cols, names(TABLE_COLUMNS)) - 1L)
 
-  in_bsgdb_index <- which(names(df_display) == "In bsgdb")
-  dt_column_defs <- list()
-  if (length(in_bsgdb_index) == 1) {
-    dt_column_defs <- append(
-      dt_column_defs,
-      list(
-        list(
-          targets = in_bsgdb_index - 1,
-          title = "In bsgdb",
-          render = DT::JS(
-            "function(data, type, row) {",
-            "  if (type === 'display') {",
-            "    return data ? '<span class=\"bugsigdb-yes\">✓ Yes</span>' : '<span class=\"bugsigdb-no\">✗ No</span>';",
-            "  }",
-            "  return data;",
-            "}"
-          )
-        )
-      )
+  DT::datatable(
+    table_df,
+    colnames = unname(TABLE_COLUMNS),
+    rownames = FALSE,
+    escape = TRUE, # paper text is untrusted; the renderers below add the only HTML
+    selection = "none",
+    class = "display cd-papers",
+    options = list(
+      pageLength = 50,
+      lengthMenu = c(50, 100, 300, 500, 1000),
+      autoWidth = FALSE,
+      dom = "lfr<'cd-table-scroll't>ip", # only the table scrolls sideways
+      order = list(list(match("Rank", names(TABLE_COLUMNS)) - 1L, "asc")),
+      language = list(
+        search = "Search titles, journals, PMIDs and tags:",
+        zeroRecords = "No papers match. Try fewer filters or a shorter search."
+      ),
+      columnDefs = list(
+        list(targets = at("PMID"), render = DT::JS("CandidateTable.renderPmid")),
+        list(targets = at(intersect(YES_NO_COLUMNS, names(TABLE_COLUMNS))),
+             render = DT::JS("CandidateTable.renderYesNo")),
+        list(targets = at("Rank"), visible = FALSE),
+        list(targets = at(setdiff(names(TABLE_COLUMNS), SEARCH_COLUMNS)), searchable = FALSE),
+        list(targets = at("Title"), className = "cd-col-wide cd-col-title"),
+        list(targets = at("Condition tags"), className = "cd-col-wide"),
+        list(targets = "_all", createdCell = DT::JS(sprintf(
+          "CandidateTable.labelCell(%s)", json_for_script(unname(TABLE_COLUMNS))
+        )))
+      ),
+      initComplete = DT::JS("function() { CandidateTable.init(this.api()); }")
     )
-  }
-
-  dt_options$columnDefs <- dt_column_defs
-
-  if (length(diffab_index) == 1) {
-    dt_options$initComplete <- DT::JS(sprintf(
-      "function(settings, json) {
-        var api = this.api();
-        var idx = %d;
-        var checkbox = document.getElementById('filter-diffab');
-        if (!checkbox) return;
-        function apply() {
-          api.column(idx).search(checkbox.checked ? '^true$' : '', true, false).draw();
-        }
-        checkbox.addEventListener('change', apply);
-        apply();
-      }",
-      diffab_index - 1
-    ))
-  }
-
-  # ---- Render table ----
-  dt_table <- DT::datatable(
-    df_display,
-    filter = "top",
-    extensions = c("FixedHeader"),
-    options = dt_options,
-    escape = FALSE,
-    rownames = FALSE
   )
-
-  if ("In bsgdb" %in% names(df_display)) {
-    dt_table <- dt_table %>%
-      DT::formatStyle(
-        "In bsgdb",
-        backgroundColor = DT::styleEqual(c(TRUE, FALSE), c("#e8f5e9", "#ffffff"))
-      )
-  }
-
-  # Flag ontology-ID cells that are empty - a curator-confirmed mapping is
-  # needed there (see the mapping picker in the feedback form below).
-  for (onto_col in ONTOLOGY_ID_COLUMNS) {
-    if (onto_col %in% names(df_display)) {
-      dt_table <- dt_table %>%
-        DT::formatStyle(
-          onto_col,
-          backgroundColor = DT::styleEqual("", "#fff9c4")
-        )
-    }
-  }
-
-  dt_table
 }
-
-cat('</div>')
 ```
+
+:::
 
 :::
 
 ::: {#feedback-form-section .cd-card}
 
 ::: {.cd-card-header}
-## Curator feedback
-<span class="cd-badge cd-badge-muted">5 fields per paper</span>
+## Paper feedback
+<span class="cd-badge cd-badge-muted">Verdict and comment</span>
 :::
 
 ::: {.cd-card-body}
 
-Use the table above to find papers (click a PMID's **PubMed Link** to open it). Then select or enter a PMID below; the page will scroll to the field-by-field validation form where you can enter your review. Feedback uses the same schema as the Streamlit app; because this site is static, **saving is done by downloading a CSV** per row&mdash;submit via your usual process (e.g. email or GitHub issue).
-
-1. **Quick select** a PMID from the dropdown, or type a PMID and click **Load row** (the form will scroll into view).
-2. For each field, review **BioAnalyzer predicted** and correct the **Curator value** if needed; for Host Species/Body Site/Condition, confirm or pick the **ontology mapping** from the suggested candidates (or enter one manually).
-3. Click **Submit review** (or **Download CSV only**) to save one row.
+Tell us whether a paper is worth curating. Press **Feedback** next to a paper in the table, or type its PMID. Your feedback helps improve the screening.
 
 ```{r}
-#| label: table-json
+#| label: feedback-form
 #| echo: false
 #| results: asis
-# Export table rows as JSON for the form's "Load row" button (PMID -> pred values)
-if (nrow(df) > 0) {
-  want <- c("PMID", "Title", VALUE_COLUMNS, ONTOLOGY_ID_COLUMNS, ONTOLOGY_CANDIDATES_COLUMNS)
-  export_cols <- intersect(want, names(df))
-  rows_json <- jsonlite::toJSON(
-    df[, export_cols, drop = FALSE],
-    auto_unbox = TRUE,
-    dataframe = "rows"
-  )
-  cat(sprintf('<script type="application/json" id="curator-table-data">%s</script>', rows_json))
-}
-```
 
-```{r}
-#| label: curator-config
-#| echo: false
-#| results: asis
-# Defaults for form (same as Python CONFIG)
-cat(sprintf('<script type="application/json" id="curator-config">%s</script>',
-            jsonlite::toJSON(list(curator_id_default = CONFIG$curator_id_default,
-                                 bioanalyzer_version_default = CONFIG$bioanalyzer_version_default,
-                                 feedback_issue_url = CONFIG$feedback_issue_url,
-                                 # Single source of truth for the feedback form's fields: adding a
-                                 # value/ontology-ID column to R/config.R is now enough,
-                                 # js/feedback-form.js reads it from here instead of hardcoding
-                                 # its own copy.
-                                 value_columns = VALUE_COLUMNS,
-                                 ontology_id_columns = ONTOLOGY_ID_COLUMNS,
-                                 ontology_candidates_columns = ONTOLOGY_CANDIDATES_COLUMNS),
-                            auto_unbox = TRUE)))
-```
-
-::: {#feedback-form .cd-form}
-
-::: {.cd-form-row}
-::: {.cd-form-field}
-**Curator ID / initials**
-<input type="text" id="curator_id" class="form-control" placeholder="e.g. Ronald Ouma">
-:::
-::: {.cd-form-field}
-**BioAnalyzer version** (fixed for all submissions)
-<input type="text" id="bioanalyzer_version" class="form-control" readonly title="Version is set at build time.">
-:::
-:::
-
-::: {.cd-form-row}
-::: {.cd-form-field .cd-form-field-wide}
-**Quick select for feedback** — Select a PMID from the table, or type below.
-
-```{r}
-#| label: quick-select-pmid
-#| echo: false
-#| results: asis
-if (nrow(df) > 0 && "PMID" %in% names(df)) {
-  opts <- df[, c("PMID", if ("Title" %in% names(df)) "Title" else NULL), drop = FALSE]
-  cat('<select id="quick-select-pmid" class="form-select"><option value="">— Select a PMID —</option>')
-  for (i in seq_len(nrow(opts))) {
-    pm <- opts$PMID[i]
-    lbl <- if ("Title" %in% names(opts)) paste0(pm, " — ", substr(opts$Title[i], 1, 50), if (nchar(as.character(opts$Title[i])) > 50) "…" else "") else as.character(pm)
-    lbl <- gsub("&", "&amp;", gsub("<", "&lt;", gsub(">", "&gt;", lbl)))
-    cat(sprintf('<option value="%s">%s</option>', pm, lbl))
-  }
-  cat('</select>')
-}
-```
-:::
-::: {.cd-form-field}
-**PMID**
-<div class="input-group">
-  <input type="text" id="fb_pmid" class="form-control" placeholder="e.g. 31215600">
-  <button type="button" id="btn-load-row" class="btn btn-outline-secondary">Load row</button>
+verdict_options <- paste(
+  sprintf('<option value="%s">%s</option>', OVERALL_VERDICT_OPTIONS, OVERALL_VERDICT_OPTIONS),
+  collapse = ""
+)
+cat_html(sprintf('
+<div id="feedback-form" class="cd-form">
+<div class="cd-form-row">
+<div class="cd-form-field">
+<label for="fb_pmid">PMID</label>
+<input type="text" id="fb_pmid" class="form-control" inputmode="numeric" autocomplete="off" placeholder="e.g. 31215600" required aria-describedby="title-prefill feedback-error">
+<p id="title-prefill" class="cd-title-prefill" aria-live="polite"></p>
 </div>
-:::
-:::
-
-::: {.cd-form-row}
-::: {.cd-form-field .cd-form-field-wide}
-**Title (from table)**
-<div class="cd-title-prefill"><span id="title-prefill" class="text-muted fst-italic">Select a PMID above and click Load row.</span></div>
-:::
-::: {.cd-form-field}
-**Overall paper verdict**
-<select id="overall_verdict" class="form-select">
-  <option value="Curatable">Curatable</option>
-  <option value="Not curatable">Not curatable</option>
-  <option value="Uncertain">Uncertain</option>
-  <option value="Not reviewed">Not reviewed</option>
-</select>
-:::
-:::
-
-::: {.cd-form-row}
-::: {.cd-form-field .cd-form-field-wide}
-**Comment (optional)**
-<textarea id="comment" class="form-control" rows="2" placeholder="Evidence, edge case, missing field, false positive reason..."></textarea>
-:::
-:::
-
-### Field-by-field validation (ground truth) {#field-validation-section}
-
-For each field, review **BioAnalyzer's predicted value** and correct it if needed (for Sequencing Type, tick one or more of BugSigDB's values). For Host Species, Body Site, and Condition, also confirm or pick the **ontology mapping** &mdash; a dropdown of BioAnalyzer's suggested candidates appears when a field's mapping wasn't auto-applied (see the **Ontology ID** column in the table above); otherwise enter one manually.
-
-::: {.grid}
-
-```{r}
-#| label: feedback-fields
-#| echo: false
-#| results: asis
-onto_col_for <- function(value_col) {
-  candidate <- paste(value_col, "Ontology ID")
-  if (candidate %in% ONTOLOGY_ID_COLUMNS) candidate else NA_character_
-}
-
-for (col in VALUE_COLUMNS) {
-  s <- safe_col(col)
-  onto_col <- onto_col_for(col)
-  onto_block <- ""
-  if (!is.na(onto_col)) {
-    onto_s <- safe_col(onto_col)
-    onto_block <- sprintf('
-<p class="bioanalyzer-pred-line"><span id="pred_%s" class="bioanalyzer-pred text-muted">Ontology ID: (load a row to see it)</span></p>
-<small>Ontology mapping for %s:</small>
-<select id="true_%s" class="cd-onto-select">
-<option value="">Not reviewed</option>
-</select>
-<input type="text" id="true_%s_manual" class="form-control cd-onto-manual" placeholder="Enter ontology ID manually (e.g. NCBITaxon:9606)" style="display:none;">
-', onto_s, col, onto_s, onto_s)
-  }
-  cat(sprintf('
-<div class="feedback-field">
-<strong>%s</strong>
-<p class="bioanalyzer-pred-line"><span id="pred_%s" class="bioanalyzer-pred text-muted">Select a PMID above and click Load row to see BioAnalyzer&rsquo;s prediction.</span></p>
-<small>Curator value for %s:</small>
-%s
-<small>Was BioAnalyzer correct for %s?</small>
-<select id="col_fb_%s">
-<option value="Not reviewed">Not reviewed</option>
-<option value="Correct">Correct</option>
-<option value="Incorrect">Incorrect</option>
-<option value="Unclear">Unclear</option>
-</select>
-%s</div>
-', col, s, col, curator_value_input_html(col), col, s, onto_block))
-}
-```
-
-:::
-
-::: {.cd-submit-row}
-<div class="cd-submit-note"><strong>Submit review</strong> opens GitHub to create an issue with your feedback CSV in the body. A bot acknowledges the issue automatically; maintainers review the CSV directly in the issue.</div>
+<div class="cd-form-field">
+<label for="overall_verdict">Is this paper curatable?</label>
+<select id="overall_verdict" class="form-select" autocomplete="off" required aria-describedby="feedback-error">%s</select>
+</div>
+<div class="cd-form-field">
+<label for="curator_id">Your name or initials</label>
+<input type="text" id="curator_id" class="form-control" maxlength="100" required aria-describedby="feedback-error">
+</div>
+</div>
+<div class="cd-form-row">
+<div class="cd-form-field cd-form-field-wide">
+<label for="comment">Comment (optional)</label>
+<textarea id="comment" class="form-control" rows="3" maxlength="2000" placeholder="e.g. reports alpha diversity only, no differential abundance"></textarea>
+</div>
+<div class="cd-form-field">
+<label for="bioanalyzer_version">BioAnalyzer version</label>
+<input type="text" id="bioanalyzer_version" class="form-control" readonly>
+</div>
+</div>
+<p id="feedback-error" class="cd-form-error" role="alert"></p>
+<div class="cd-submit-row">
+<div class="cd-submit-note"><strong>Submit feedback</strong> opens a filled-in GitHub issue in a new tab. Press Create there to send it. The issue is public, and you need a GitHub account.</div>
 <div class="cd-submit-actions">
-  <button type="button" id="btn-submit-review" class="btn btn-primary">Submit review</button>
-  <button type="button" id="btn-download-csv" class="btn btn-outline-secondary">Download CSV only</button>
+<button type="button" id="btn-submit-review" class="btn btn-primary">Submit feedback</button>
+<button type="button" id="btn-download-csv" class="btn btn-outline-secondary">Download CSV</button>
 </div>
-:::
-
-::: {.cd-form-footnote}
-**Notes:** Submissions are processed as issues and a tab will be opened for you to just click the create button. Reviewers will look into your submitted issue to evaluate the results.
-:::
-
-:::
+</div>
+<p id="feedback-status" class="cd-form-status" role="status"></p>
+</div>
+', verdict_options))
+```
 
 :::
 
@@ -494,8 +337,8 @@ for (col in VALUE_COLUMNS) {
 #| echo: false
 #| results: asis
 
-repo_link  <- if (nzchar(repo_base)) sprintf('<a href="%s" target="_blank" rel="noopener">GitHub repository</a>', repo_base) else ""
-issue_link <- if (nzchar(CONFIG$feedback_issue_url)) sprintf('<a href="%s" target="_blank" rel="noopener">Open an issue</a>', CONFIG$feedback_issue_url) else ""
+repo_link  <- if (nzchar(repo_base)) sprintf('<a href="%s" target="_blank" rel="noopener">GitHub repository</a>', esc(repo_base)) else ""
+issue_link <- if (nzchar(CONFIG$feedback_issue_url)) sprintf('<a href="%s" target="_blank" rel="noopener">Open an issue</a>', esc(CONFIG$feedback_issue_url)) else ""
 
 links <- paste(
   Filter(nzchar, c(
@@ -507,26 +350,12 @@ links <- paste(
   collapse = ""
 )
 
-cat(sprintf('
+cat_html(sprintf('
 <div class="cd-footer">
-<div>Curator Desk &middot; BioAnalyzer v%s &middot; PubMed &rarr; BioAnalyzer &rarr; Curator Desk &rarr; BugSigDB</div>
+<div>Curator Desk &middot; BioAnalyzer v%s &middot; a search aid for BugSigDB curators</div>
 <div class="cd-footer-links">%s</div>
 </div>
-', CONFIG$bioanalyzer_version_default, links))
+', esc(CONFIG$bioanalyzer_version_default), links))
 ```
-
-::: {#thank-you-modal .thank-you-overlay}
-::: {.thank-you-card}
-**Thank you** for your time and input in helping to complete this review.
-Your feedback has been submitted; an issue and pull request are being created in the background.
-
-Would you like to continue reviewing other papers?
-
-::: {.thank-you-actions .mt-3}
-<button type="button" id="btn-continue-review" class="btn btn-primary me-2">Yes</button>
-<button type="button" id="btn-go-to-index" class="btn btn-outline-secondary">No</button>
-:::
-:::
-:::
 
 <script src="js/feedback-form.js"></script>

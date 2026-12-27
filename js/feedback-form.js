@@ -1,327 +1,169 @@
-(function() {
-  const safeCol = c => c.replace(/ /g, "_");
-  const ONTO_OTHER = "__other__";
-
-  // Fallback only: the real lists come from R/config.R's VALUE_COLUMNS /
-  // ONTOLOGY_ID_COLUMNS via the "curator-config" JSON script tag below, so
-  // adding/removing a field there is enough - this file no longer needs its
-  // own copy. These arrays only matter if that script tag is ever missing
-  // (e.g. a stale cached page).
-  const DEFAULT_VALUE_COLS = [
-    "Host Species", "Body Site", "Condition", "Sample Size", "Sequencing Type"
+// Paper feedback form: a verdict and a comment on one paper, saved as a
+// one-row CSV that is either put in a new GitHub issue or downloaded.
+(function(root) {
+  const NOT_REVIEWED = "Not reviewed";
+  const VERDICTS = ["Curatable", "Not curatable", "Uncertain"];
+  // Same columns, in the same order, as FEEDBACK_COLUMNS in R/config.R.
+  const FEEDBACK_COLUMNS = [
+    "PMID", "curator_id", "overall_verdict", "comment", "timestamp", "bioanalyzer_version"
   ];
-  const DEFAULT_ONTOLOGY_ID_COLS = [
-    "Host Species Ontology ID", "Body Site Ontology ID", "Condition Ontology ID"
-  ];
+  // GitHub answers with an error page when the new-issue link gets much longer.
+  const MAX_ISSUE_URL = 8000;
 
-  let tableData = [];
-  const el = document.getElementById("curator-table-data");
-  if (el) try { tableData = JSON.parse(el.textContent); } catch (_) {}
-
-  const configEl = document.getElementById("curator-config");
-  let feedbackIssueUrl = "";
-  let valueCols = DEFAULT_VALUE_COLS;
-  let ontologyIdCols = DEFAULT_ONTOLOGY_ID_COLS;
-  if (configEl) {
-    try {
-      const cfg = JSON.parse(configEl.textContent);
-      if (cfg.curator_id_default) document.getElementById("curator_id").value = cfg.curator_id_default;
-      const verEl = document.getElementById("bioanalyzer_version");
-      if (verEl) verEl.value = cfg.bioanalyzer_version_default || "1.0.0";
-      if (cfg.feedback_issue_url) feedbackIssueUrl = cfg.feedback_issue_url;
-      if (Array.isArray(cfg.value_columns) && cfg.value_columns.length) valueCols = cfg.value_columns;
-      if (Array.isArray(cfg.ontology_id_columns) && cfg.ontology_id_columns.length) ontologyIdCols = cfg.ontology_id_columns;
-    } catch (_) {}
+  // Quote every cell, and stop spreadsheets from running text as a formula:
+  // a cell starting with = + - @ (after any spaces) gets a leading apostrophe.
+  function csvCell(value) {
+    let s = String(value == null ? "" : value).replace(/[\r\n]+/g, " ");
+    if (/^\s*[=+\-@]/.test(s) || /^\t/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
   }
 
-  function ontologyIdColFor(valueCol) {
-    const candidate = valueCol + " Ontology ID";
-    return ontologyIdCols.indexOf(candidate) !== -1 ? candidate : null;
-  }
-  function ontologyCandidatesColFor(valueCol) {
-    return valueCol + " Ontology Candidates";
+  function buildCsv(feedback) {
+    return FEEDBACK_COLUMNS.join(",") + "\n" +
+      FEEDBACK_COLUMNS.map(col => csvCell(feedback[col])).join(",") + "\n";
   }
 
-  const schema = ["PMID", "curator_id", "overall_verdict", "comment", "timestamp", "bioanalyzer_version"]
-    .concat(valueCols.map(c => "pred__" + safeCol(c)))
-    .concat(valueCols.map(c => "true__" + safeCol(c)))
-    .concat(valueCols.map(c => "col_feedback__" + safeCol(c)))
-    .concat(ontologyIdCols.map(c => "pred__" + safeCol(c)))
-    .concat(ontologyIdCols.map(c => "true__" + safeCol(c)));
-  if (!feedbackIssueUrl && typeof window !== "undefined") {
-    if (window.location.hostname.endsWith(".github.io")) {
-      var path = window.location.pathname.replace(/\/index\.html$/i, "").replace(/^\//, "").split("/").filter(Boolean);
-      var repo = path[0];
-      if (repo) {
-        var user = window.location.hostname.replace(".github.io", "");
-        feedbackIssueUrl = "https://github.com/" + user + "/" + repo + "/issues/new";
-      }
-    } else if (window.location.hostname === "waldronlab.io" && window.location.pathname.indexOf("curator-desk") !== -1) {
-      feedbackIssueUrl = "https://github.com/waldronlab/curator-desk/issues/new";
+  // Returns [{ field, message }], in form order; empty when it can be sent.
+  function validate(feedback) {
+    const errors = [];
+    if (!/^[1-9]\d{0,8}$/.test(feedback.PMID)) {
+      errors.push({ field: "fb_pmid", message: "Enter a PMID (digits only)." });
     }
-  }
-
-  function setTitleFromPmid(pmid) {
-    const row = tableData.find(r => String(r.PMID) === String(pmid));
-    const titleEl = document.getElementById("title-prefill");
-    if (row) {
-      titleEl.textContent = row.Title || "(no title)";
-      updatePredictionsForRow(row);
-      const section = document.getElementById("field-validation-section");
-      if (section) section.scrollIntoView({ behavior: "smooth", block: "start" });
-    } else {
-      titleEl.textContent = "(PMID not in table)";
-      clearPredictions();
+    if (VERDICTS.indexOf(feedback.overall_verdict) === -1) {
+      errors.push({ field: "overall_verdict", message: "Choose a verdict: Curatable, Not curatable or Uncertain." });
     }
+    if (!feedback.curator_id) {
+      errors.push({ field: "curator_id", message: "Enter your name or initials." });
+    }
+    return errors;
   }
 
-  function getPredictionValue(row, col) {
-    if (!row) return "";
-    const withSpaces = row[col];
-    if (withSpaces !== undefined && withSpaces !== null && String(withSpaces).trim() !== "") return String(withSpaces).trim();
-    const withUnderscores = row[col.replace(/\s+/g, "_")];
-    if (withUnderscores !== undefined && withUnderscores !== null && String(withUnderscores).trim() !== "") return String(withUnderscores).trim();
+  function issueUrl(base, csv) {
+    const body = "Paper feedback from Curator Desk: a verdict and an optional comment on one paper.\n\n" +
+      "```csv\n" + csv.trim() + "\n```";
+    return base + "?title=" + encodeURIComponent("Curator feedback submission") +
+      "&body=" + encodeURIComponent(body);
+  }
+
+  // Repo link for a page built without GITHUB_REPO, from where it is served.
+  function defaultIssueUrl(location) {
+    const host = location.hostname;
+    if (host === "waldronlab.io" && location.pathname.indexOf("curator-desk") !== -1) {
+      return "https://github.com/waldronlab/curator-desk/issues/new";
+    }
+    const repo = location.pathname.split("/").filter(Boolean)[0];
+    if (host.endsWith(".github.io") && repo && !/\.html$/i.test(repo)) {
+      return "https://github.com/" + host.replace(".github.io", "") + "/" + repo + "/issues/new";
+    }
     return "";
   }
 
-  // Sequencing Type's curator value is a group of checkboxes (BugSigDB's
-  // values, joined as "16S; WMS"); every other field is a text box.
-  function curatorValue(el) {
-    if (!el) return "";
-    if (el.classList.contains("cd-choice-group")) {
-      return Array.from(el.querySelectorAll("input:checked")).map(cb => cb.value).join("; ");
+  function init(doc) {
+    const byId = id => doc.getElementById(id);
+    const readJson = (id, fallback) => {
+      try { return JSON.parse(byId(id).textContent); } catch (_) { return fallback; }
+    };
+    const config = readJson("curator-config", {});
+    const titles = new Map(readJson("curator-table-data", []).map(r => [String(r.PMID), r.Title]));
+    const issueBase = config.feedback_issue_url || defaultIssueUrl(root.location);
+    const errorEl = byId("feedback-error");
+    const statusEl = byId("feedback-status");
+    const fields = ["fb_pmid", "overall_verdict", "curator_id"];
+
+    if (config.curator_id_default) byId("curator_id").value = config.curator_id_default;
+    byId("bioanalyzer_version").value = config.bioanalyzer_version_default || "";
+
+    function showTitle() {
+      const pmid = byId("fb_pmid").value.trim();
+      byId("title-prefill").textContent = !pmid ? "No paper chosen yet."
+        : titles.has(pmid) ? (titles.get(pmid) || "(no title)")
+        : "This PMID is not in the table. You can still send feedback on it.";
     }
-    return el.value.trim();
-  }
 
-  function clearCuratorValue(el) {
-    if (!el) return;
-    if (el.classList.contains("cd-choice-group")) {
-      el.querySelectorAll("input").forEach(cb => { cb.checked = false; });
-    } else {
-      el.value = "";
+    function clearMessages() {
+      errorEl.textContent = "";
+      statusEl.textContent = "";
+      fields.forEach(id => byId(id).removeAttribute("aria-invalid"));
     }
-  }
 
-  // Parse the compact "label|ontology_id; label|ontology_id" candidates
-  // string (see scripts/cli_rendering.py::_field_ontology_candidates).
-  function parseCandidates(raw) {
-    if (!raw) return [];
-    return raw.split(";").map(s => s.trim()).filter(Boolean).map(pair => {
-      const idx = pair.indexOf("|");
-      return idx === -1 ? { label: pair, id: "" } : { label: pair.slice(0, idx), id: pair.slice(idx + 1) };
-    }).filter(c => c.id);
-  }
-
-  const predictionPlaceholder = "Select a PMID above and click Load row to see BioAnalyzer's prediction.";
-
-  function populateOntologySelect(valueCol, row) {
-    const ontoCol = ontologyIdColFor(valueCol);
-    if (!ontoCol) return;
-    const s = safeCol(ontoCol);
-    const predEl = document.getElementById("pred_" + s);
-    const selectEl = document.getElementById("true_" + s);
-    const manualEl = document.getElementById("true_" + s + "_manual");
-    if (!selectEl) return;
-    const predictedId = getPredictionValue(row, ontoCol);
-    if (predEl) predEl.textContent = predictedId ? "Ontology ID: " + predictedId : "Ontology ID: (none - needs mapping)";
-
-    const candidates = parseCandidates(getPredictionValue(row, ontologyCandidatesColFor(valueCol)));
-    selectEl.innerHTML = "";
-    const notReviewed = document.createElement("option");
-    notReviewed.value = "";
-    notReviewed.textContent = "Not reviewed";
-    selectEl.appendChild(notReviewed);
-    if (predictedId) {
-      const predOpt = document.createElement("option");
-      predOpt.value = predictedId;
-      predOpt.textContent = "Confirm predicted: " + predictedId;
-      selectEl.appendChild(predOpt);
-    }
-    candidates.forEach(function(c) {
-      if (c.id === predictedId) return;
-      const opt = document.createElement("option");
-      opt.value = c.id;
-      opt.textContent = c.label + " (" + c.id + ")";
-      selectEl.appendChild(opt);
-    });
-    const otherOpt = document.createElement("option");
-    otherOpt.value = ONTO_OTHER;
-    otherOpt.textContent = "Other (enter manually)";
-    selectEl.appendChild(otherOpt);
-    selectEl.value = "";
-    if (manualEl) manualEl.style.display = "none";
-  }
-
-  function updatePredictionsForRow(row) {
-    valueCols.forEach(function(col) {
-      const s = safeCol(col);
-      const predEl = document.getElementById("pred_" + s);
-      if (predEl) {
-        const val = getPredictionValue(row, col);
-        predEl.textContent = val ? "BioAnalyzer predicted: " + val : predictionPlaceholder;
-      }
-      clearCuratorValue(document.getElementById("true_" + s));
-      populateOntologySelect(col, row);
-    });
-  }
-
-  function clearPredictions() {
-    valueCols.forEach(function(col) {
-      const s = safeCol(col);
-      const predEl = document.getElementById("pred_" + s);
-      if (predEl) predEl.textContent = predictionPlaceholder;
-      const ontoCol = ontologyIdColFor(col);
-      if (ontoCol) populateOntologySelect(col, null);
-    });
-  }
-
-  document.addEventListener("change", function(evt) {
-    if (evt.target && evt.target.classList && evt.target.classList.contains("cd-onto-select")) {
-      const manualEl = document.getElementById(evt.target.id + "_manual");
-      if (manualEl) manualEl.style.display = evt.target.value === ONTO_OTHER ? "" : "none";
-    }
-  });
-
-  const quickSelect = document.getElementById("quick-select-pmid");
-  if (quickSelect) {
-    quickSelect.addEventListener("change", function() {
-      const pmid = this.value;
-      const fbPmid = document.getElementById("fb_pmid");
-      if (fbPmid) fbPmid.value = pmid;
-      if (pmid) setTitleFromPmid(pmid);
-    });
-  }
-
-  const loadBtn = document.getElementById("btn-load-row");
-  if (loadBtn) {
-    loadBtn.addEventListener("click", function() {
-      const pmid = document.getElementById("fb_pmid").value.trim();
-      if (pmid) setTitleFromPmid(pmid);
-    });
-  }
-
-  function escapeCsv(s) {
-    if (s == null) return "";
-    s = String(s);
-    if (/[,"\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
-    return s;
-  }
-
-  function ontologySelectValue(ontoCol) {
-    const s = safeCol(ontoCol);
-    const selectEl = document.getElementById("true_" + s);
-    if (!selectEl) return "";
-    if (selectEl.value === ONTO_OTHER) {
-      const manualEl = document.getElementById("true_" + s + "_manual");
-      return manualEl ? manualEl.value.trim() : "";
-    }
-    return selectEl.value;
-  }
-
-  function buildFeedbackCsv() {
-    const pmid = document.getElementById("fb_pmid").value.trim();
-    const curatorId = document.getElementById("curator_id").value.trim();
-    if (!pmid || !curatorId) {
-      alert("Please fill Curator ID and PMID.");
+    function readForm() {
+      clearMessages();
+      const feedback = {
+        PMID: byId("fb_pmid").value.trim(),
+        curator_id: byId("curator_id").value.trim(),
+        overall_verdict: byId("overall_verdict").value,
+        comment: byId("comment").value.trim(),
+        timestamp: new Date().toISOString(),
+        bioanalyzer_version: byId("bioanalyzer_version").value
+      };
+      const errors = validate(feedback);
+      if (!errors.length) return feedback;
+      errors.forEach(e => byId(e.field).setAttribute("aria-invalid", "true"));
+      errorEl.textContent = errors.map(e => e.message).join(" ");
+      byId(errors[0].field).focus();
       return null;
     }
-    const row = tableData.find(r => String(r.PMID) === String(pmid));
-    const pred = row || {};
-    const ts = new Date().toISOString();
-    const rowObj = {
-      "PMID": pmid,
-      "curator_id": curatorId,
-      "overall_verdict": document.getElementById("overall_verdict").value,
-      "comment": document.getElementById("comment").value.replace(/\r?\n/g, " "),
-      "timestamp": ts,
-      "bioanalyzer_version": document.getElementById("bioanalyzer_version").value
-    };
-    valueCols.forEach(col => {
-      const s = safeCol(col);
-      rowObj["pred__" + s] = (pred[col] !== undefined && pred[col] !== null) ? pred[col] : "";
-      rowObj["true__" + s] = curatorValue(document.getElementById("true_" + s));
-      rowObj["col_feedback__" + s] = (document.getElementById("col_fb_" + s) || {}).value || "Not reviewed";
-    });
-    ontologyIdCols.forEach(ontoCol => {
-      const s = safeCol(ontoCol);
-      rowObj["pred__" + s] = (pred[ontoCol] !== undefined && pred[ontoCol] !== null) ? pred[ontoCol] : "";
-      rowObj["true__" + s] = ontologySelectValue(ontoCol);
-    });
-    const header = schema.map(escapeCsv).join(",");
-    const line = schema.map(k => escapeCsv(rowObj[k])).join(",");
-    return { csv: header + "\n" + line + "\n", pmid: pmid };
-  }
 
-  function resetFormAfterSubmit() {
-    const commentEl = document.getElementById("comment");
-    if (commentEl) commentEl.value = "";
-    valueCols.forEach(col => {
-      const s = safeCol(col);
-      clearCuratorValue(document.getElementById("true_" + s));
-      const c = document.getElementById("col_fb_" + s);
-      if (c) c.value = "Not reviewed";
-    });
-    ontologyIdCols.forEach(ontoCol => {
-      const s = safeCol(ontoCol);
-      const selectEl = document.getElementById("true_" + s);
-      if (selectEl) selectEl.value = "";
-      const manualEl = document.getElementById("true_" + s + "_manual");
-      if (manualEl) { manualEl.value = ""; manualEl.style.display = "none"; }
-    });
-  }
+    function resetReview() {
+      byId("overall_verdict").value = NOT_REVIEWED;
+      byId("comment").value = "";
+    }
 
-  const downloadBtn = document.getElementById("btn-download-csv");
-  if (downloadBtn) {
-    downloadBtn.addEventListener("click", function() {
-      const out = buildFeedbackCsv();
-      if (!out) return;
-      const blob = new Blob([out.csv], { type: "text/csv" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "curator_feedback_" + out.pmid + ".csv";
-      a.click();
-      URL.revokeObjectURL(a.href);
-      resetFormAfterSubmit();
-    });
-  }
+    byId("fb_pmid").addEventListener("input", showTitle);
+    showTitle();
 
-  const submitBtn = document.getElementById("btn-submit-review");
-  if (submitBtn) {
-    submitBtn.addEventListener("click", function() {
-      const out = buildFeedbackCsv();
-      if (!out) return;
-      if (!feedbackIssueUrl) {
-        alert("Submit review needs the GitHub repo URL. Set GITHUB_REPO when building (e.g. in your deploy workflow or locally: export GITHUB_REPO=https://github.com/owner/repo && quarto render).");
+    // "Feedback" buttons in the table (rows are redrawn, so listen above them).
+    doc.addEventListener("click", function(evt) {
+      const btn = evt.target.closest ? evt.target.closest(".cd-row-feedback") : null;
+      if (!btn) return;
+      clearMessages();
+      byId("fb_pmid").value = btn.getAttribute("data-pmid");
+      showTitle();
+      byId("feedback-form-section").scrollIntoView({ block: "start" });
+      byId("overall_verdict").focus({ preventScroll: true });
+    });
+
+    byId("btn-download-csv").addEventListener("click", function() {
+      const feedback = readForm();
+      if (!feedback) return;
+      const link = doc.createElement("a");
+      link.href = URL.createObjectURL(new Blob([buildCsv(feedback)], { type: "text/csv;charset=utf-8" }));
+      link.download = "curator_feedback_" + feedback.PMID + ".csv";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      statusEl.textContent = "Downloaded " + link.download + ".";
+      resetReview();
+    });
+
+    byId("btn-submit-review").addEventListener("click", function() {
+      const feedback = readForm();
+      if (!feedback) return;
+      if (!issueBase) {
+        errorEl.textContent = "This copy of the page has no GitHub repository set. Use Download CSV instead.";
         return;
       }
-      var bodyText = "Curator feedback submission. The CSV below contains the full feedback (curator initials, comments, field-by-field validation). Maintainers can review in this issue.\n\n```csv\n" + out.csv.trim() + "\n```";
-      var title = "Curator feedback submission";
-      var url = feedbackIssueUrl + "?title=" + encodeURIComponent(title) + "&body=" + encodeURIComponent(bodyText);
-      window.open(url, "_blank");
-      resetFormAfterSubmit();
-      try { sessionStorage.setItem("curator-thank-you", "1"); } catch (e) {}
-      window.location.reload();
+      const url = issueUrl(issueBase, buildCsv(feedback));
+      if (url.length > MAX_ISSUE_URL) {
+        errorEl.textContent = "The comment is too long to send through GitHub. Shorten it, or use Download CSV.";
+        return;
+      }
+      const tab = root.open(url, "_blank");
+      if (tab) tab.opener = null;
+      const link = doc.createElement("a");
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = tab ? "Open it again" : "Open the GitHub issue";
+      statusEl.textContent = tab
+        ? "GitHub opened in a new tab. Press Create there to send your feedback. "
+        : "Your browser blocked the new tab. ";
+      statusEl.appendChild(link);
+      if (tab) resetReview();
     });
   }
 
-  var thankYouModal = document.getElementById("thank-you-modal");
-  if (thankYouModal) {
-    try {
-      if (sessionStorage.getItem("curator-thank-you") === "1") {
-        sessionStorage.removeItem("curator-thank-you");
-        thankYouModal.classList.add("show");
-      }
-    } catch (e) {}
-    var btnYes = document.getElementById("btn-continue-review");
-    var btnNo = document.getElementById("btn-go-to-index");
-    if (btnYes) btnYes.addEventListener("click", function() {
-      thankYouModal.classList.remove("show");
-      var el = document.getElementById("candidate-papers");
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-    if (btnNo) btnNo.addEventListener("click", function() {
-      window.location.href = "./";
-    });
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { FEEDBACK_COLUMNS, csvCell, buildCsv, validate, issueUrl, defaultIssueUrl };
   }
-})();
+  if (root.document) init(root.document);
+})(typeof window !== "undefined" ? window : globalThis);

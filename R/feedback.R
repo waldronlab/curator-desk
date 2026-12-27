@@ -1,10 +1,19 @@
-# Feedback persistence and row builder (aligned with curator_table/app.py)
-# load_feedback / save_feedback / upsert_feedback for local or Shiny use;
-# static GitHub Pages uses JS + CSV download only.
+# Feedback rows for local use (scripts, Shiny). The published site is static and
+# builds the same CSV in js/feedback-form.js; keep the two in step.
+
+#' Stop a spreadsheet from running a cell as a formula: text starting with
+#' = + - @ (after any spaces) or a control character gets a leading apostrophe.
+csv_safe <- function(x) {
+  x <- as.character(x)
+  x[is.na(x)] <- ""
+  risky <- grepl("^[[:space:]]*[=+@-]|^[\t\r\n]", x)
+  x[risky] <- paste0("'", x[risky])
+  x
+}
 
 #' Load feedback from parquet then csv; empty data.frame with schema if missing
 load_feedback <- function() {
-  schema <- feedback_schema()
+  schema <- FEEDBACK_COLUMNS
   if (file.exists(FEEDBACK_PARQUET) && requireNamespace("arrow", quietly = TRUE)) {
     tryCatch(
       return(as.data.frame(arrow::read_parquet(FEEDBACK_PARQUET))),
@@ -13,7 +22,7 @@ load_feedback <- function() {
   }
   if (file.exists(FEEDBACK_CSV)) {
     tryCatch(
-      return(read.csv(FEEDBACK_CSV, stringsAsFactors = FALSE)),
+      return(read.csv(FEEDBACK_CSV, colClasses = "character", na.strings = character(0))),
       error = function(e) message("Failed to load ", FEEDBACK_CSV, ": ", e)
     )
   }
@@ -24,10 +33,11 @@ load_feedback <- function() {
 #' Persist feedback to CSV and Parquet; ensure schema columns exist
 save_feedback <- function(df) {
   dir.create(CONFIG$feedback_dir, showWarnings = FALSE, recursive = TRUE)
-  schema <- feedback_schema()
+  schema <- FEEDBACK_COLUMNS
   for (col in schema) {
     if (!col %in% names(df)) df[[col]] <- ""
   }
+  df[] <- lapply(df, csv_safe)
   write.csv(df, FEEDBACK_CSV, row.names = FALSE)
   if (requireNamespace("arrow", quietly = TRUE)) {
     tryCatch(
@@ -40,7 +50,7 @@ save_feedback <- function(df) {
 
 #' Upsert one row by PMID + curator_id
 upsert_feedback <- function(existing, row) {
-  schema <- feedback_schema()
+  schema <- FEEDBACK_COLUMNS
   for (col in schema) {
     if (!col %in% names(existing)) existing[[col]] <- ""
   }
@@ -63,39 +73,29 @@ upsert_feedback <- function(existing, row) {
   rbind(existing, new_row)
 }
 
-#' Build one feedback row as a named character vector (all columns in schema)
-#'
-#' pred_values/true_values are named by plain column (VALUE_COLUMNS and/or
-#' ONTOLOGY_ID_COLUMNS); col_feedback_values is named by the already-prefixed
-#' `col_feedback__<safe col>` key (matches how the value fields' correctness
-#' dropdown is keyed elsewhere).
+#' Build one feedback row as a named character vector. "Not reviewed" is the
+#' form's default, not a verdict, so it is refused here too.
 feedback_row <- function(pmid, curator_id, overall_verdict, comment,
-                        bioanalyzer_version, pred_values, true_values, col_feedback_values) {
-  schema <- feedback_schema()
-  row <- setNames(rep("", length(schema)), schema)
-  row["PMID"] <- as.character(pmid)
-  row["curator_id"] <- as.character(curator_id)
-  row["overall_verdict"] <- as.character(overall_verdict)
-  row["comment"] <- as.character(comment)
-  row["timestamp"] <- format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")
-  row["bioanalyzer_version"] <- as.character(bioanalyzer_version)
-  for (col in VALUE_COLUMNS) {
-    s <- safe_col(col)
-    row[paste0(PRED_PREFIX, s)] <- if (col %in% names(pred_values)) as.character(pred_values[[col]]) else ""
-    row[paste0(TRUE_PREFIX, s)] <- if (col %in% names(true_values)) as.character(true_values[[col]]) else ""
-    row[paste0(COL_FB_PREFIX, s)] <- if (paste0(COL_FB_PREFIX, s) %in% names(col_feedback_values)) as.character(col_feedback_values[[paste0(COL_FB_PREFIX, s)]]) else "Not reviewed"
+                         bioanalyzer_version) {
+  if (!overall_verdict %in% setdiff(OVERALL_VERDICT_OPTIONS, VERDICT_NOT_REVIEWED)) {
+    stop("Choose a verdict: Curatable, Not curatable or Uncertain.")
   }
-  for (col in ONTOLOGY_ID_COLUMNS) {
-    s <- safe_col(col)
-    row[paste0(PRED_PREFIX, s)] <- if (col %in% names(pred_values)) as.character(pred_values[[col]]) else ""
-    row[paste0(TRUE_PREFIX, s)] <- if (col %in% names(true_values)) as.character(true_values[[col]]) else ""
-  }
-  row
+  c(
+    PMID = as.character(pmid),
+    curator_id = as.character(curator_id),
+    overall_verdict = as.character(overall_verdict),
+    comment = as.character(comment),
+    timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
+    bioanalyzer_version = as.character(bioanalyzer_version)
+  )
 }
 
-#' Convert one feedback row to CSV string (header + one row)
+#' Convert one feedback row to a CSV string (header + one row)
 feedback_row_to_csv <- function(row) {
-  schema <- feedback_schema()
-  row <- row[match(schema, names(row))]
-  paste0(paste(names(row), collapse = ","), "\n", paste(row, collapse = ","), "\n")
+  cells <- gsub("[\r\n]+", " ", row[FEEDBACK_COLUMNS])
+  cells <- gsub("\"", "\"\"", csv_safe(cells), fixed = TRUE)
+  paste0(
+    paste(FEEDBACK_COLUMNS, collapse = ","), "\n",
+    paste0("\"", cells, "\"", collapse = ","), "\n"
+  )
 }

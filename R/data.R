@@ -1,24 +1,70 @@
-# Data loading and normalization (aligned with curator_table/app.py)
-# Assumes config.R is loaded (VALUE_COLUMNS, ONTOLOGY_ID_COLUMNS, etc.)
+# Loading, normalizing and ranking the candidate-paper list.
+# Assumes config.R is loaded.
 
-#' Count rows where every column in `onto_cols` is non-empty.
-#'
-#' Uses lapply()+as.data.frame(), not sapply(): sapply() silently collapses
-#' to a plain (unmatrixed) vector when nrow(df) == 1, which broke a prior
-#' rowSums()-based version of this for single-row datasets.
-count_fully_mapped <- function(df, onto_cols) {
-  if (!nrow(df) || !all(onto_cols %in% names(df))) return(0L)
-  mapped_flags <- as.data.frame(lapply(df[onto_cols], function(col) {
-    nzchar(trimws(as.character(col)))
-  }))
-  sum(rowSums(mapped_flags) == length(onto_cols))
+#' Normalize a yes/no column to "yes", "no" or "" (unknown).
+#' Anything unrecognized is unknown, never "no".
+normalize_yes_no <- function(x) {
+  v <- tolower(trimws(as.character(x)))
+  out <- rep("", length(v))
+  out[v %in% c("yes", "true", "t", "1")] <- "yes"
+  out[v %in% c("no", "false", "f", "0")] <- "no"
+  out
 }
 
-#' PubMed URL for a PMID
-pmid_link <- function(pmid) {
-  p <- tryCatch(as.integer(as.numeric(pmid)), error = function(e) NA)
-  if (is.na(p)) return("")
-  sprintf("https://pubmed.ncbi.nlm.nih.gov/%s/", p)
+#' Split one multi-value column into a list of character vectors.
+split_values <- function(x) {
+  lapply(strsplit(as.character(x), MULTI_VALUE_SEP, fixed = TRUE), function(v) {
+    v <- trimws(v)
+    unique(v[nzchar(v)])
+  })
+}
+
+#' Options for one drop-down filter: each single value with its paper count,
+#' most common first, then blank cells. yes/no columns keep yes before no.
+filter_options <- function(df, col) {
+  values <- split_values(df[[col]])
+  present <- as.character(unlist(values))
+  yes_no <- col %in% YES_NO_COLUMNS
+  value <- if (yes_no) intersect(c("yes", "no"), present) else sort(unique(present))
+  n <- vapply(value, function(v) sum(present == v), integer(1), USE.NAMES = FALSE)
+  out <- data.frame(
+    value = value,
+    label = if (yes_no) ifelse(value == "yes", "Yes", "No") else value,
+    n = n,
+    stringsAsFactors = FALSE
+  )
+  if (!yes_no) out <- out[order(-out$n), , drop = FALSE]
+  n_blank <- sum(lengths(values) == 0)
+  if (n_blank > 0) {
+    out <- rbind(out, data.frame(
+      value = BLANK_FILTER_VALUE,
+      label = if (yes_no) "Unknown" else "Not tagged",
+      n = n_blank, stringsAsFactors = FALSE
+    ))
+  }
+  out
+}
+
+#' Order papers for reading: likely signature yes, then unknown, then no;
+#' within each, highest confidence, then newest, then highest PMID.
+rank_papers <- function(df) {
+  if (!nrow(df)) return(df)
+  likely <- match(df[["Likely signature"]], c("yes", "", "no"))
+  df <- df[order(
+    likely, -df[["Signature confidence"]], -df$Year, -df$PMID,
+    na.last = TRUE
+  ), , drop = FALSE]
+  rownames(df) <- NULL
+  df
+}
+
+#' Serialize to JSON that is safe inside an inline <script> block. Paper text
+#' containing "</script>" or "<!--" would otherwise end or derail the block.
+json_for_script <- function(x, ...) {
+  json <- as.character(jsonlite::toJSON(x, ...))
+  json <- gsub("<", "\\u003c", json, fixed = TRUE)
+  json <- gsub(">", "\\u003e", json, fixed = TRUE)
+  gsub("&", "\\u0026", json, fixed = TRUE)
 }
 
 #' Guard against SSRF when CURATOR_DATA_URL/CURATOR_DATA_PATH points at a
@@ -65,7 +111,10 @@ load_data <- function(path) {
   ext <- tolower(tools::file_ext(gsub("\\?.*", "", path)))
   if (ext == "csv") {
     tryCatch(
-      read.csv(path, stringsAsFactors = FALSE, check.names = FALSE),
+      # All text, and only empty cells are blank: guessing types would turn a
+      # tag column of "NA" or "T" into missing values or logicals.
+      read.csv(path, colClasses = "character", na.strings = character(0),
+               check.names = FALSE, encoding = "UTF-8"),
       error = function(e) {
         message("Failed to load ", path, ": ", conditionMessage(e))
         data.frame()
@@ -86,20 +135,19 @@ load_data <- function(path) {
   }
 }
 
-#' Normalize dataset: PMID, boolean columns, year, ontology-column defaults, PubMed link
+#' Normalize the candidate list: integer PMID and Year, numeric confidence,
+#' yes/no/unknown flags, one row per PMID, ranked. Columns missing from the
+#' file (`BioAnalyzer screen -o` leaves out "In BugSigDB") are added blank.
 normalize_dataset <- function(df) {
   if (!nrow(df)) return(df)
   if (!"PMID" %in% names(df)) return(data.frame())
   # suppressWarnings(), not tryCatch(warning = ...): a tryCatch warning
   # handler replaces the *entire* vectorized result with a single NA the
-  # moment any one element fails to parse (as.numeric() warns once per
-  # call, not per element) - that previously dropped every row whenever a
-  # single PMID was malformed, instead of just that row.
+  # moment any one element fails to parse, dropping every row because of one
+  # malformed PMID.
   df$PMID <- suppressWarnings(as.integer(as.numeric(df$PMID)))
   df <- df[!is.na(df$PMID), , drop = FALSE]
   if (!nrow(df)) return(df)
-  # PMID is the table's primary key (one row per PMID) - keep the first
-  # occurrence and drop the rest if the input CSV has duplicates.
   dupe_mask <- duplicated(df$PMID)
   if (any(dupe_mask)) {
     warning(
@@ -110,45 +158,33 @@ normalize_dataset <- function(df) {
     )
     df <- df[!dupe_mask, , drop = FALSE]
   }
-  if (!"Year" %in% names(df) && "Publication Date" %in% names(df)) {
-    df$Year <- tryCatch(
-      as.integer(format(as.Date(df[["Publication Date"]], optional = TRUE), "%Y")),
-      error = function(e) NA_integer_
-    )
-  }
 
-  for (col in BOOLEAN_COLUMNS) {
-    if (col %in% names(df)) {
-      normalized <- toupper(trimws(as.character(df[[col]])))
-      df[[col]] <- normalized %in% c("TRUE", "T", "1", "YES")
-    } else {
-      df[[col]] <- FALSE
-    }
+  absent <- setdiff(CANDIDATE_COLUMNS, names(df))
+  if (length(setdiff(absent, "In BugSigDB"))) {
+    message("Columns missing from the candidate list, shown as unknown: ",
+            paste(absent, collapse = ", "))
   }
+  for (col in absent) df[[col]] <- ""
+  df <- df[, CANDIDATE_COLUMNS, drop = FALSE]
 
-  # Ontology ID / candidates columns default to "" when absent (e.g. an
-  # older CSV generated before the ontology-mapping feature existed).
-  for (col in c(ONTOLOGY_ID_COLUMNS, ONTOLOGY_CANDIDATES_COLUMNS)) {
-    if (!col %in% names(df)) df[[col]] <- ""
+  for (col in YES_NO_COLUMNS) df[[col]] <- normalize_yes_no(df[[col]])
+  df$Year <- suppressWarnings(as.integer(df$Year))
+  df[["Signature confidence"]] <- suppressWarnings(as.numeric(df[["Signature confidence"]]))
+  text_cols <- setdiff(CANDIDATE_COLUMNS, c("PMID", "Year", "Signature confidence"))
+  for (col in text_cols) {
+    v <- trimws(as.character(df[[col]]))
+    v[is.na(v)] <- ""
+    df[[col]] <- v
   }
-
-  if ("Year" %in% names(df)) {
-    df$Year <- suppressWarnings(as.integer(df$Year))
-  }
-
-  df$`PubMed Link` <- paste0(
-    "<a href='https://pubmed.ncbi.nlm.nih.gov/", df$PMID,
-    "/' target='_blank'>", df$PMID, "</a>"
-  )
-  df
+  rank_papers(df)
 }
-
 
 #' Load the table's dataset: CURATOR_DATA_URL, else CURATOR_DATA_PATH, else
 #' the bundled sample. If the configured source yields no rows (e.g. the
-#' BioAnalyzer predictions file hasn't been published yet, or the fetch
+#' BioAnalyzer candidate list hasn't been published yet, or the fetch
 #' failed), fall back to the sample so the site isn't blank; `fallback_from`
-#' records what failed so the page can say so.
+#' records what failed, and `is_sample` tells the page to label the rows as
+#' sample data rather than live results.
 load_curator_data <- function(url = Sys.getenv("CURATOR_DATA_URL", ""),
                               path = Sys.getenv("CURATOR_DATA_PATH", ""),
                               sample = file.path("data", "sample.csv")) {
@@ -161,9 +197,20 @@ load_curator_data <- function(url = Sys.getenv("CURATOR_DATA_URL", ""),
     return(list(
       df = normalize_dataset(load_data(sample)),
       source = sample,
-      fallback_from = source
+      fallback_from = source,
+      is_sample = TRUE
     ))
   }
-  list(df = df, source = source, fallback_from = NULL)
+  list(
+    df = df,
+    source = source,
+    fallback_from = NULL,
+    is_sample = identical(source, sample)
+  )
 }
 
+#' Print HTML from a results='asis' chunk as a raw block, so Quarto doesn't
+#' read it (or paper text inside it) as Markdown.
+cat_html <- function(...) {
+  cat("\n```{=html}\n", ..., "\n```\n", sep = "")
+}
