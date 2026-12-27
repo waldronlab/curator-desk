@@ -10,17 +10,21 @@ jobs:
   check:
     name: Check issue
     runs-on: ubuntu-latest
+    permissions: {}
     outputs:
       is_curator_feedback: ${{ steps.detect.outputs.is_curator_feedback }}
     steps:
       - name: Detect curator feedback issue
         id: detect
+        # Anyone can open an issue, so its title is untrusted: pass it through
+        # the environment, never as an expression inside the script.
+        env:
+          TITLE: ${{ github.event.issue.title }}
         run: |
-          TITLE="${{ github.event.issue.title }}"
-          if echo "$TITLE" | grep -qi "curator feedback"; then
-            echo "is_curator_feedback=true" >> $GITHUB_OUTPUT
+          if printf '%s\n' "$TITLE" | grep -qi "curator feedback"; then
+            echo "is_curator_feedback=true" >> "$GITHUB_OUTPUT"
           else
-            echo "is_curator_feedback=false" >> $GITHUB_OUTPUT
+            echo "is_curator_feedback=false" >> "$GITHUB_OUTPUT"
           fi
 
   process:
